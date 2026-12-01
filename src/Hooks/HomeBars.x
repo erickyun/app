@@ -6,6 +6,8 @@
 #import <string.h>
 #import "HookHelpers.h"
 
+extern void BHTRegisterForYouHome(UIViewController* home, UIView* accessory);
+
 // MARK: - Hide custom timelines
 
 static __weak NSObject* PinnedTimelinesRepository;
@@ -80,6 +82,9 @@ static void SyncHomeAddTabButton(id container, BOOL hidden) {
 - (id)tfn_navigationBarAccessoryView {
     id accessoryView = %orig;
     SyncHomeAddTabButton(self, [BHTSettings boolForKey:@"hide_custom_timelines"]);
+    if ([accessoryView isKindOfClass:UIView.class]) {
+        BHTRegisterForYouHome((UIViewController*)self, accessoryView);
+    }
     return accessoryView;
 }
 
@@ -87,6 +92,14 @@ static void SyncHomeAddTabButton(id container, BOOL hidden) {
     %orig;
     SyncHomeAddTabButton(self, [BHTSettings boolForKey:@"hide_custom_timelines"]);
     attachNeoFreeBirdSettingsGesture((UIViewController*)self);
+    BHTRegisterForYouHome((UIViewController*)self, nil);
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if ([BHTSettings boolForKey:@"hide_identities_for_you"]) {
+        BHTRegisterForYouHome((UIViewController*)self, nil);
+    }
 }
 
 %end

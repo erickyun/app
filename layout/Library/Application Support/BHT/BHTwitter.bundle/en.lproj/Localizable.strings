@@ -482,3 +482,6 @@
 "HIDE_USER_NAMES_DETAIL" = "Hide account display names in tweets, user lists and profile headers.";
 "HIDE_USER_AVATARS_TITLE" = "Hide profile pictures";
 "HIDE_USER_AVATARS_DETAIL" = "Hide user avatars across the app without deleting or changing profile images.";
+
+"HIDE_IDENTITIES_FOR_YOU_TITLE" = "Hide identities — For You only";
+"HIDE_IDENTITIES_FOR_YOU_DETAIL" = "Hide usernames, display names and profile pictures together in the For You feed. The three global privacy switches remain independent.";

@@ -262,6 +262,9 @@ static NSDictionary<NSString*, NSDictionary*>* BHTSettingsPages(void) {
                       @"type": @"toggle"},
                     @{@"key": @"hide_user_avatars",
                       @"default": @NO,
+                      @"type": @"toggle"},
+                    @{@"key": @"hide_identities_for_you",
+                      @"default": @NO,
                       @"type": @"toggle"}
                 ]
             },

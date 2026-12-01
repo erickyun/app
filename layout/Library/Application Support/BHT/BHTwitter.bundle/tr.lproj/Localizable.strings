@@ -560,3 +560,6 @@
 "HIDE_USER_NAMES_DETAIL" = "Gönderilerde, kullanıcı listelerinde ve profillerde görünen adları gizler.";
 "HIDE_USER_AVATARS_TITLE" = "Profil fotoğraflarını gizle";
 "HIDE_USER_AVATARS_DETAIL" = "Profil resimlerini değiştirmeden uygulamadaki kullanıcı avatarlarını gizler.";
+
+"HIDE_IDENTITIES_FOR_YOU_TITLE" = "Kimlikleri gizle — Yalnızca Sana Özel";
+"HIDE_IDENTITIES_FOR_YOU_DETAIL" = "Sana Özel akışında kullanıcı adlarını, görünen adları ve profil fotoğraflarını birlikte gizler. Diğer üç genel ayar bağımsız kalır.";

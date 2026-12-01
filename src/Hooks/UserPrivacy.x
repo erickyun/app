@@ -7,6 +7,7 @@
 //
 
 #import "HookHelpers.h"
+#import <QuartzCore/QuartzCore.h>
 
 // These accessors are present in the app's ObjC UI classes (X 12.3).
 @interface TTAStatusAuthorView (BHTUserPrivacyLabels)
@@ -18,6 +19,157 @@
 @property (nonatomic, readonly) UILabel* fullNameLabel;
 @property (nonatomic, readonly) UILabel* userNameLabel;
 @end
+
+// This scope is deliberately UI-only. The existing global preferences and
+// model/layout-state hooks keep their previous semantics.
+static __weak UIViewController* BHTForYouHome;
+static __weak UIView* BHTForYouTabStrip;
+static BOOL BHTForYouSelected;
+static BOOL BHTForYouRefreshQueued;
+static CFTimeInterval BHTLastForYouScan;
+static void BHTVisitPrivacySubviews(UIView* view);
+
+static BOOL BHTIsForYouTitle(NSString* title) {
+    if (![title isKindOfClass:NSString.class]) return NO;
+    NSString* value = [[title stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    return [@[@"for you", @"foryou", @"for_you", @"sana özel", @"senin için"]
+        containsObject:value];
+}
+
+static void BHTRecordSelectedTitle(NSString* title, BOOL* forYou, BOOL* other) {
+    if (![title isKindOfClass:NSString.class] || !title.length) return;
+    if (BHTIsForYouTitle(title)) *forYou = YES;
+    else *other = YES;
+}
+
+// Only inspect the real home navigation accessory, never the feed text.
+// Require an explicit selected trait/control state; do not guess tab index.
+static void BHTScanHomeTabs(id element, BOOL inheritedSelected, NSUInteger depth,
+                           NSUInteger* budget, BOOL* forYou, BOOL* other) {
+    if (!element || depth > 10 || !*budget) return;
+    --*budget;
+    if ([element isKindOfClass:UIView.class]) {
+        UIView* view = element;
+        if (view.hidden || view.alpha < 0.01) return;
+        if ([view isKindOfClass:UISegmentedControl.class]) {
+            UISegmentedControl* segmented = (UISegmentedControl*)view;
+            NSInteger index = segmented.selectedSegmentIndex;
+            if (index >= 0 && (NSUInteger)index < segmented.numberOfSegments) {
+                BHTRecordSelectedTitle([segmented titleForSegmentAtIndex:index],
+                                       forYou, other);
+            }
+            return;
+        }
+        BOOL selected = inheritedSelected ||
+            ((view.accessibilityTraits & UIAccessibilityTraitSelected) != 0) ||
+            ([view isKindOfClass:UIControl.class] && ((UIControl*)view).selected);
+        if (selected) {
+            NSString* title = nil;
+            if ([view isKindOfClass:UIButton.class]) title = ((UIButton*)view).currentTitle;
+            else if ([view isKindOfClass:UILabel.class]) title = ((UILabel*)view).text;
+            if (!title.length) title = view.accessibilityLabel;
+            if (!title.length && BHTIsForYouTitle(view.accessibilityIdentifier)) {
+                title = view.accessibilityIdentifier;
+            }
+            if (title.length) {
+                BHTRecordSelectedTitle(title, forYou, other);
+                return;
+            }
+        }
+        for (UIView* child in view.subviews) {
+            BHTScanHomeTabs(child, selected, depth + 1, budget, forYou, other);
+        }
+        // Some Swift tabs expose selected virtual accessibility elements rather
+        // than UIKit controls. Inspect only actual UIAccessibilityElements.
+        if (!selected && [view.accessibilityElements isKindOfClass:NSArray.class]) {
+            for (id child in view.accessibilityElements) {
+                if ([child isKindOfClass:UIAccessibilityElement.class]) {
+                    BHTScanHomeTabs(child, NO, depth + 1, budget, forYou, other);
+                }
+            }
+        }
+    } else if ([element isKindOfClass:UIAccessibilityElement.class]) {
+        UIAccessibilityElement* item = element;
+        if (inheritedSelected || (item.accessibilityTraits & UIAccessibilityTraitSelected)) {
+            BHTRecordSelectedTitle(item.accessibilityLabel, forYou, other);
+        }
+    }
+}
+
+static void BHTCheckForYouSelection(BOOL force) {
+    if (![NSThread isMainThread] || ![BHTSettings boolForKey:@"hide_identities_for_you"]) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!force && now - BHTLastForYouScan < 0.10) return;
+    BHTLastForYouScan = now;
+    NSUInteger budget = 180;
+    BOOL forYou = NO, other = NO;
+    BHTScanHomeTabs(BHTForYouTabStrip, NO, 0, &budget, &forYou, &other);
+    BOOL selected = forYou && !other;
+    if (selected == BHTForYouSelected) return;
+    BHTForYouSelected = selected;
+    // Coalesce refreshes and never recursively relayout inside a view hook.
+    if (BHTForYouRefreshQueued) return;
+    BHTForYouRefreshQueued = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BHTForYouRefreshQueued = NO;
+        UIViewController* home = BHTForYouHome;
+        if (home.isViewLoaded && home.view.window) {
+            BHTVisitPrivacySubviews(home.view);
+        }
+    });
+}
+
+void BHTRegisterForYouHome(UIViewController* home, UIView* accessory) {
+    if (![NSThread isMainThread] || !home) return;
+    if (BHTForYouHome != home) {
+        BHTForYouHome = home;
+        BHTForYouTabStrip = nil;
+        BHTForYouSelected = NO;
+        BHTLastForYouScan = 0;
+    }
+    if (accessory && BHTForYouTabStrip != accessory) {
+        BHTForYouTabStrip = accessory;
+        BHTLastForYouScan = 0;
+    }
+    BHTCheckForYouSelection(NO);
+}
+
+static BOOL BHTInForYouFeed(UIView* view) {
+    if (!view || ![NSThread isMainThread] ||
+        ![BHTSettings boolForKey:@"hide_identities_for_you"]) return NO;
+    UIViewController* home = BHTForYouHome;
+    if (!home.isViewLoaded || !home.view.window ||
+        view.window != home.view.window || ![view isDescendantOfView:home.view]) return NO;
+    if (home.presentedViewController || home.navigationController.presentedViewController) return NO;
+
+    // Do not carry the selection into a tweet detail, profile, search, DM or
+    // other controller pushed above the home container.
+    UIViewController* top = home.navigationController.topViewController;
+    if (top) {
+        BOOL active = NO;
+        for (UIViewController* current = home; current; current = current.parentViewController) {
+            if (current == top) { active = YES; break; }
+        }
+        if (!active) return NO;
+    }
+    for (UIResponder* current = view; current && current != home; current = current.nextResponder) {
+        if ([current isKindOfClass:UIViewController.class]) {
+            NSString* name = NSStringFromClass(current.class).lowercaseString;
+            if ([name containsString:@"conversation"] || [name containsString:@"profile"] ||
+                [name containsString:@"search"] || [name containsString:@"immersive"] ||
+                [name containsString:@"postinteraction"] || [name containsString:@"chat"] ||
+                [name containsString:@"settings"]) return NO;
+        }
+    }
+
+    BHTCheckForYouSelection(NO);
+    return BHTForYouSelected;
+}
+
+static BOOL BHTPrivacyEnabledForView(NSString* key, UIView* view) {
+    return [BHTSettings boolForKey:key] || BHTInForYouFeed(view);
+}
 
 static char kBHTPrivacyOriginalHidden;
 
@@ -124,14 +276,14 @@ void BHTUpdateReplySummaryText(UIView* view, NSString* text) {
     } else {
         return;
     }
-    BHTApplyReplySummaryPrivacy(view, [BHTSettings boolForKey:@"hide_user_usernames"]);
+    BHTApplyReplySummaryPrivacy(view, BHTPrivacyEnabledForView(@"hide_user_usernames", view));
 }
 
 BOOL BHTShouldKeepReplySummaryHidden(UIView* view) {
     // The setter guard only applies to a renderer already classified and
     // hidden by this feature, not every label or button in the app.
     return objc_getAssociatedObject(view, &kBHTReplySummaryManaged) != nil &&
-           [BHTSettings boolForKey:@"hide_user_usernames"];
+           BHTPrivacyEnabledForView(@"hide_user_usernames", view);
 }
 
 %hook UILabel
@@ -162,8 +314,10 @@ static BOOL BHTIsUserAvatarView(UIView* view) {
 // YES at the setter boundary while the toggle is enabled.
 BOOL BHTShouldKeepAvatarHidden(UIView* view) {
     // This check runs only on attempted unhide calls, not every layout pass.
-    if (![BHTSettings boolForKey:@"hide_user_avatars"]) return NO;
-    return BHTIsUserAvatarView(view);
+    if (![BHTSettings boolForKey:@"hide_user_avatars"] &&
+        ![BHTSettings boolForKey:@"hide_identities_for_you"]) return NO;
+    return BHTIsUserAvatarView(view) &&
+           BHTPrivacyEnabledForView(@"hide_user_avatars", view);
 }
 
 void BHTApplyPrivacyToView(UIView* view) {
@@ -175,22 +329,32 @@ void BHTApplyPrivacyToView(UIView* view) {
     BOOL hideAvatars = [BHTSettings boolForKey:@"hide_user_avatars"];
     BOOL hideNames = [BHTSettings boolForKey:@"hide_user_names"];
     BOOL hideUsernames = [BHTSettings boolForKey:@"hide_user_usernames"];
+    BOOL scopedEnabled = [BHTSettings boolForKey:@"hide_identities_for_you"];
     static BOOL privacyWasEnabled = NO;
-    if (!hideAvatars && !hideNames && !hideUsernames && !privacyWasEnabled) {
+    if (!hideAvatars && !hideNames && !hideUsernames && !scopedEnabled && !privacyWasEnabled) {
         return;
     }
-    if (hideAvatars || hideNames || hideUsernames) {
+    if (hideAvatars || hideNames || hideUsernames || scopedEnabled) {
         privacyWasEnabled = YES;
     }
 
-    BHTApplyReplySummaryPrivacy(view, hideUsernames);
-
-    if (BHTIsUserAvatarView(view)) {
-        BHTSetPrivacyHidden(view, hideAvatars);
-    }
-
+    BOOL avatar = BHTIsUserAvatarView(view);
     Class statusAuthorClass = objc_getClass("TTAStatusAuthorView");
-    if (statusAuthorClass && [view isKindOfClass:statusAuthorClass]) {
+    Class userViewClass = objc_getClass("T1UserView");
+    BOOL authorView = statusAuthorClass && [view isKindOfClass:statusAuthorClass];
+    BOOL userView = userViewClass && [view isKindOfClass:userViewClass];
+    BOOL replySummary = objc_getAssociatedObject(view, &kBHTReplySummaryCandidate) != nil ||
+                        objc_getAssociatedObject(view, &kBHTReplySummaryOriginalHidden) != nil;
+    // Scope discovery is limited to identity renderers, not every UIView.
+    if (scopedEnabled && (avatar || authorView || userView || replySummary) &&
+        BHTInForYouFeed(view)) {
+        hideAvatars = hideNames = hideUsernames = YES;
+    }
+    if (replySummary) BHTApplyReplySummaryPrivacy(view, hideUsernames);
+    if (avatar) BHTSetPrivacyHidden(view, hideAvatars);
+
+
+    if (authorView) {
         // Some X builds expose different author label selectors. Never invoke
         // one unless this actual instance implements it.
         TTAStatusAuthorView* author = (TTAStatusAuthorView*)view;
@@ -202,8 +366,7 @@ void BHTApplyPrivacyToView(UIView* view) {
         }
     }
 
-    Class userViewClass = objc_getClass("T1UserView");
-    if (userViewClass && [view isKindOfClass:userViewClass]) {
+    if (userView) {
         T1UserView* user = (T1UserView*)view;
         if ([user respondsToSelector:@selector(fullNameLabel)]) {
             BHTSetPrivacyHidden(user.fullNameLabel, hideNames);
@@ -230,6 +393,10 @@ void applyUserPrivacySettings(void) {
         });
         return;
     }
+
+    BHTLastForYouScan = 0;
+    if (![BHTSettings boolForKey:@"hide_identities_for_you"]) BHTForYouSelected = NO;
+    else BHTCheckForYouSelection(YES);
 
     for (UIWindow* window in UIApplication.sharedApplication.windows) {
         BHTVisitPrivacySubviews(window);

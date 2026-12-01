@@ -25,7 +25,8 @@ extern void applyUserPrivacySettings(void);
         applySquareAvatarsSetting();
     } else if ([key isEqualToString:@"hide_user_usernames"] ||
                [key isEqualToString:@"hide_user_names"] ||
-               [key isEqualToString:@"hide_user_avatars"]) {
+               [key isEqualToString:@"hide_user_avatars"] ||
+               [key isEqualToString:@"hide_identities_for_you"]) {
         applyUserPrivacySettings();
     }
 }
