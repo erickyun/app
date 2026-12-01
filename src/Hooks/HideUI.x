@@ -9,6 +9,8 @@
 extern void BHTApplyPrivacyToView(UIView* view);
 extern BOOL BHTShouldKeepAvatarHidden(UIView* view);
 extern BOOL BHTShouldKeepReplySummaryHidden(UIView* view);
+extern BOOL BHTShouldKeepScopedIdentityLabelHidden(UIView* view);
+extern void BHTUpdateReplySummaryAccessibility(UIView* view, NSString* text);
 
 @interface T1ConversationFooterItem : NSObject
 @property (nonatomic, retain) NSNumber* viewCount;
@@ -141,11 +143,17 @@ extern BOOL BHTShouldKeepReplySummaryHidden(UIView* view);
 // during the next layout produced repeated visible flashes. Leave all other
 // UIView visibility changes untouched, including name labels and post media.
 - (void)setHidden:(BOOL)hidden {
-    if (!hidden && (BHTShouldKeepAvatarHidden(self) || BHTShouldKeepReplySummaryHidden(self))) {
+    if (!hidden && (BHTShouldKeepAvatarHidden(self) || BHTShouldKeepReplySummaryHidden(self) ||
+                    BHTShouldKeepScopedIdentityLabelHidden(self))) {
         %orig(YES);
     } else {
         %orig(hidden);
     }
+}
+
+- (void)setAccessibilityLabel:(NSString*)label {
+    %orig;
+    BHTUpdateReplySummaryAccessibility(self, label);
 }
 
 - (void)didMoveToWindow {

@@ -235,8 +235,14 @@ static NSAttributedString* RestoreTwitterAttributed(NSAttributedString* input) {
 // TTAStatusBodyAttributedTextView subclass (tweet bodies) is skipped so a
 // user's own words aren't mangled.
 extern void BHTUpdateReplySummaryText(UIView* view, NSString* text);
+extern void BHTRefreshKnownReplySummary(UIView* view);
 
 %hook TFNAttributedTextView
+- (void)layoutSubviews {
+    %orig;
+    BHTRefreshKnownReplySummary(self);
+}
+
 - (void)setTextModel:(TFNAttributedTextModel*)model {
     // Track only the display string; do not change the shared text model.
     BHTUpdateReplySummaryText(self, model.attributedString.string);

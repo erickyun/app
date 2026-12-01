@@ -124,7 +124,14 @@ static BOOL IsInProfileOriginConversation(UIViewController* viewController) {
     return NO;
 }
 
+extern void BHTRefreshForYouConversation(UIViewController* controller);
+
 %hook T1ConversationContainerViewController
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    BHTRefreshForYouConversation((UIViewController*)self);
+}
 
 - (id)initWithAccount:(id)account
              statusID:(long long)statusID
