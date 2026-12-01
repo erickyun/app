@@ -8,6 +8,7 @@
 
 extern BOOL BHTShouldInheritForYouConversation(void);
 extern void BHTMarkForYouConversation(id controller, BOOL fromForYou);
+extern void BHTForYouConversationDidAppear(UIViewController* controller);
 
 // MARK: - Hide "Discover more", who-to-follow and prompts
 
@@ -128,6 +129,13 @@ static BOOL IsInProfileOriginConversation(UIViewController* viewController) {
 }
 
 %hook T1ConversationContainerViewController
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (!objc_getAssociatedObject(self, ConversationOpenedFromProfileKey)) {
+        BHTForYouConversationDidAppear((UIViewController*)self);
+    }
+}
 
 - (id)initWithAccount:(id)account
              statusID:(long long)statusID

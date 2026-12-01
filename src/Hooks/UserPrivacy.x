@@ -189,11 +189,10 @@ BOOL BHTShouldInheritForYouConversation(void) {
     if (![NSThread isMainThread]) return NO;
     UIViewController* home = BHTForYouHome;
     UINavigationController* nav = home.navigationController;
-    if (!home.isViewLoaded || !home.view.window || !nav ||
-        nav.presentedViewController || home.presentedViewController) return NO;
+    if (!home || !nav || nav.presentedViewController || home.presentedViewController) return NO;
     UIViewController* top = nav.topViewController;
     if (BHTControllerIsScopedConversation(top)) return YES;
-    if (!BHTControllerIsHome(top)) return NO;
+    if (!home.isViewLoaded || !home.view.window || !BHTControllerIsHome(top)) return NO;
     BHTCheckForYouSelection(YES);
     return BHTForYouSelected;
 }
@@ -202,6 +201,29 @@ void BHTMarkForYouConversation(id controller, BOOL fromForYou) {
     if (controller && fromForYou) {
         objc_setAssociatedObject(controller, &kBHTForYouConversationOrigin, @YES,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+// The actual navigation stack is the fallback for pre-created controllers.
+void BHTForYouConversationDidAppear(UIViewController* controller) {
+    if (![NSThread isMainThread] ||
+        ![BHTSettings boolForKey:@"hide_identities_for_you"]) return;
+    UINavigationController* nav = controller.navigationController;
+    NSArray<UIViewController*>* stack = nav.viewControllers;
+    NSUInteger index = [stack indexOfObjectIdenticalTo:controller];
+    if (nav == BHTForYouHome.navigationController &&
+        index != NSNotFound && index > 0 &&
+        !BHTControllerIsScopedConversation(controller)) {
+        UIViewController* source = stack[index - 1];
+        if (BHTControllerIsScopedConversation(source)) {
+            BHTMarkForYouConversation(controller, YES);
+        } else if (BHTControllerIsHome(source)) {
+            BHTCheckForYouSelection(YES);
+            BHTMarkForYouConversation(controller, BHTForYouSelected);
+        }
+    }
+    if (BHTControllerIsScopedConversation(controller) && controller.isViewLoaded) {
+        BHTVisitPrivacySubviews(controller.view);
     }
 }
 
@@ -257,6 +279,16 @@ static BOOL BHTPrivacyEnabledForView(NSString* key, UIView* view) {
 }
 
 static char kBHTPrivacyOriginalHidden;
+static char kBHTScopedAuthorLabel;
+
+BOOL BHTShouldKeepScopedAuthorLabelHidden(UIView* view) {
+    if (!objc_getAssociatedObject(view, &kBHTScopedAuthorLabel) ||
+        !BHTInForYouFeed(view)) return NO;
+    // Keep the native intent so leaving the scoped page restores the label.
+    objc_setAssociatedObject(view, &kBHTPrivacyOriginalHidden, @NO,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
 
 // We remember each view's original hidden state so switching a preference
 // back off doesn't unhide controls that X had hidden itself.
@@ -275,6 +307,13 @@ static void BHTSetPrivacyHidden(UIView* view, BOOL hide) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (view.hidden != original.boolValue) view.hidden = original.boolValue;
     }
+}
+
+static void BHTSetScopedAuthorLabel(UIView* label, BOOL hide, BOOL scoped) {
+    if (!label) return;
+    objc_setAssociatedObject(label, &kBHTScopedAuthorLabel, scoped ? @YES : nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BHTSetPrivacyHidden(label, hide);
 }
 
 // Reply-summary chrome is a separate surface from the author row. Keep the
@@ -300,6 +339,11 @@ static BOOL BHTIsReplySummaryText(NSString* text) {
 
 static BOOL BHTIsReplySummaryChrome(UIView* view) {
     BOOL chrome = NO;
+    // Native attributed chrome sometimes has no accessibility button trait.
+    // Its exact reply-summary text has already been validated; only allow
+    // this fallback in scoped feed/detail content and still reject body views.
+    BOOL nativeSummary = [view isKindOfClass:TFNAttributedTextView.class] &&
+                         BHTInForYouFeed(view);
     for (UIView* current = view; current; current = current.superview) {
         NSString* cls = NSStringFromClass(current.class).lowercaseString;
         // Never hide an actual tweet's body, even if it contains these words.
@@ -326,7 +370,7 @@ static BOOL BHTIsReplySummaryChrome(UIView* view) {
             [current isKindOfClass:UICollectionViewCell.class] ||
             [current isKindOfClass:UIWindow.class]) break;
     }
-    return chrome;
+    return chrome || nativeSummary;
 }
 
 static void BHTApplyReplySummaryPrivacy(UIView* view, BOOL hideUsernames) {
@@ -477,10 +521,9 @@ void BHTApplyPrivacyToView(UIView* view) {
     BOOL replySummary = objc_getAssociatedObject(view, &kBHTReplySummaryCandidate) != nil ||
                         objc_getAssociatedObject(view, &kBHTReplySummaryOriginalHidden) != nil;
     // Scope discovery is limited to identity renderers, not every UIView.
-    if (scopedEnabled && (avatar || authorView || userView || replySummary) &&
-        BHTInForYouFeed(view)) {
-        hideAvatars = hideNames = hideUsernames = YES;
-    }
+    BOOL scoped = scopedEnabled && (avatar || authorView || userView || replySummary) &&
+                  BHTInForYouFeed(view);
+    if (scoped) hideAvatars = hideNames = hideUsernames = YES;
     if (replySummary) BHTApplyReplySummaryPrivacy(view, hideUsernames);
     if (avatar) BHTSetPrivacyHidden(view, hideAvatars);
 
@@ -490,20 +533,20 @@ void BHTApplyPrivacyToView(UIView* view) {
         // one unless this actual instance implements it.
         TTAStatusAuthorView* author = (TTAStatusAuthorView*)view;
         if ([author respondsToSelector:@selector(fullNameLabel)]) {
-            BHTSetPrivacyHidden(author.fullNameLabel, hideNames);
+            BHTSetScopedAuthorLabel(author.fullNameLabel, hideNames, scoped);
         }
         if ([author respondsToSelector:@selector(usernameLabel)]) {
-            BHTSetPrivacyHidden(author.usernameLabel, hideUsernames);
+            BHTSetScopedAuthorLabel(author.usernameLabel, hideUsernames, scoped);
         }
     }
 
     if (userView) {
         T1UserView* user = (T1UserView*)view;
         if ([user respondsToSelector:@selector(fullNameLabel)]) {
-            BHTSetPrivacyHidden(user.fullNameLabel, hideNames);
+            BHTSetScopedAuthorLabel(user.fullNameLabel, hideNames, scoped);
         }
         if ([user respondsToSelector:@selector(userNameLabel)]) {
-            BHTSetPrivacyHidden(user.userNameLabel, hideUsernames);
+            BHTSetScopedAuthorLabel(user.userNameLabel, hideUsernames, scoped);
         }
     }
 }
