@@ -234,8 +234,12 @@ static NSAttributedString* RestoreTwitterAttributed(NSAttributedString* input) {
 // carries no localization key, out of the NSBundle hook's reach. The
 // TTAStatusBodyAttributedTextView subclass (tweet bodies) is skipped so a
 // user's own words aren't mangled.
+extern void BHTUpdateReplySummaryText(UIView* view, NSString* text);
+
 %hook TFNAttributedTextView
 - (void)setTextModel:(TFNAttributedTextModel*)model {
+    // Track only the display string; do not change the shared text model.
+    BHTUpdateReplySummaryText(self, model.attributedString.string);
     if (!model || !model.attributedString) {
         %orig(model);
         return;
