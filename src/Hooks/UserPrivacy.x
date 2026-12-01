@@ -342,7 +342,9 @@ static BOOL BHTIsReplySummaryChrome(UIView* view) {
     // Native attributed chrome sometimes has no accessibility button trait.
     // Its exact reply-summary text has already been validated; only allow
     // this fallback in scoped feed/detail content and still reject body views.
-    BOOL nativeSummary = [view isKindOfClass:TFNAttributedTextView.class] &&
+    Class attributedTextClass = objc_getClass("TFNAttributedTextView");
+    BOOL nativeSummary = attributedTextClass &&
+                         [view isKindOfClass:attributedTextClass] &&
                          BHTInForYouFeed(view);
     for (UIView* current = view; current; current = current.superview) {
         NSString* cls = NSStringFromClass(current.class).lowercaseString;
