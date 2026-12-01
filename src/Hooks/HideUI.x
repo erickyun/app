@@ -8,6 +8,7 @@
 // Applies only to X's author, user and avatar presentation views.
 extern void BHTApplyPrivacyToView(UIView* view);
 extern BOOL BHTShouldKeepAvatarHidden(UIView* view);
+extern BOOL BHTShouldKeepReplySummaryHidden(UIView* view);
 
 @interface T1ConversationFooterItem : NSObject
 @property (nonatomic, retain) NSNumber* viewCount;
@@ -140,7 +141,7 @@ extern BOOL BHTShouldKeepAvatarHidden(UIView* view);
 // during the next layout produced repeated visible flashes. Leave all other
 // UIView visibility changes untouched, including name labels and post media.
 - (void)setHidden:(BOOL)hidden {
-    if (!hidden && BHTShouldKeepAvatarHidden(self)) {
+    if (!hidden && (BHTShouldKeepAvatarHidden(self) || BHTShouldKeepReplySummaryHidden(self))) {
         %orig(YES);
     } else {
         %orig(hidden);
