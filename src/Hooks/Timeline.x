@@ -6,6 +6,9 @@
 #import <string.h>
 #import "HookHelpers.h"
 
+extern BOOL BHTShouldInheritForYouConversation(void);
+extern void BHTMarkForYouConversation(id controller, BOOL fromForYou);
+
 // MARK: - Hide "Discover more", who-to-follow and prompts
 
 // Resolves the class by name so mangled Swift names work; NSStringFromClass
@@ -135,6 +138,8 @@ overrideNavigationMetadata:(id)overrideNavigationMetadata
 shouldIncludeReferrerParams:(BOOL)shouldIncludeReferrerParams
 shouldStartQuickPromoteOnOpen:(BOOL)shouldStartQuickPromoteOnOpen
      excludedStatusIDs:(id)excludedStatusIDs {
+    BOOL fromForYou = BHTShouldInheritForYouConversation() &&
+                      !NavigationMetadataIsFromProfile(sourceNavigationMetadata);
     id conversation = %orig(account, statusID, statusNavigationContext, scribeContext,
                              sourceNavigationMetadata, overrideNavigationMetadata,
                              shouldIncludeReferrerParams, shouldStartQuickPromoteOnOpen,
@@ -144,6 +149,7 @@ shouldStartQuickPromoteOnOpen:(BOOL)shouldStartQuickPromoteOnOpen
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    BHTMarkForYouConversation(conversation, fromForYou);
     return conversation;
 }
 
@@ -157,6 +163,8 @@ shouldIncludeReferrerParams:(BOOL)shouldIncludeReferrerParams
 shouldNotifyDisplayLatestEdit:(BOOL)shouldNotifyDisplayLatestEdit
 shouldStartQuickPromoteOnOpen:(BOOL)shouldStartQuickPromoteOnOpen
      excludedStatusIDs:(id)excludedStatusIDs {
+    BOOL fromForYou = BHTShouldInheritForYouConversation() &&
+                      !NavigationMetadataIsFromProfile(sourceNavigationMetadata);
     id conversation = %orig(account, viewModel, statusNavigationContext, scribeContext,
                              sourceNavigationMetadata, overrideNavigationMetadata,
                              shouldIncludeReferrerParams, shouldNotifyDisplayLatestEdit,
@@ -166,6 +174,7 @@ shouldStartQuickPromoteOnOpen:(BOOL)shouldStartQuickPromoteOnOpen
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    BHTMarkForYouConversation(conversation, fromForYou);
     return conversation;
 }
 

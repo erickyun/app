@@ -25,6 +25,7 @@
 static __weak UIViewController* BHTForYouHome;
 static __weak UIView* BHTForYouTabStrip;
 static BOOL BHTForYouSelected;
+static char kBHTForYouConversationOrigin;
 static BOOL BHTForYouRefreshQueued;
 static CFTimeInterval BHTLastForYouScan;
 static void BHTVisitPrivacySubviews(UIView* view);
@@ -117,7 +118,10 @@ static void BHTCheckForYouSelection(BOOL force) {
     NSUInteger budget = 180;
     BOOL forYou = NO, other = NO;
     BHTScanHomeTabs(BHTForYouTabStrip, NO, 0, &budget, &forYou, &other);
-    BOOL selected = forYou && !other;
+    // Scrolling hides or detaches the home header. No selected element is
+    // NOT evidence of a tab change. Keep the last unambiguous selection.
+    if (forYou == other) return;
+    BOOL selected = forYou;
     if (selected == BHTForYouSelected) return;
     BHTForYouSelected = selected;
     // Coalesce refreshes and never recursively relayout inside a view hook.
@@ -148,44 +152,102 @@ void BHTForYouHomeDidAppear(UIViewController* home) {
     }
 }
 
+void BHTHomeTabSelectionDidChange(UIView* view) {
+    UIView* strip = BHTForYouTabStrip;
+    if (!strip || !view || (view != strip && ![view isDescendantOfView:strip])) return;
+    if (![BHTSettings boolForKey:@"hide_identities_for_you"]) return;
+    BHTCheckForYouSelection(YES);
+    // Native controls may update the two selected flags in separate calls.
+    dispatch_async(dispatch_get_main_queue(), ^{ BHTCheckForYouSelection(YES); });
+}
+
+%hook UIControl
+- (void)setSelected:(BOOL)selected {
+    %orig;
+    BHTHomeTabSelectionDidChange(self);
+}
+%end
+
+static BOOL BHTControllerIsHome(UIViewController* controller) {
+    UIViewController* home = BHTForYouHome;
+    for (UIViewController* current = home; current; current = current.parentViewController) {
+        if (current == controller) return YES;
+    }
+    return NO;
+}
+
+static BOOL BHTControllerIsScopedConversation(UIViewController* controller) {
+    for (UIViewController* current = controller; current; current = current.parentViewController) {
+        if (objc_getAssociatedObject(current, &kBHTForYouConversationOrigin)) return YES;
+    }
+    return NO;
+}
+
+// The two conversation constructors are already hooked in Timeline.x.
+// Capture origin before %orig, while the source controller is still active.
+BOOL BHTShouldInheritForYouConversation(void) {
+    if (![NSThread isMainThread]) return NO;
+    UIViewController* home = BHTForYouHome;
+    UINavigationController* nav = home.navigationController;
+    if (!home.isViewLoaded || !home.view.window || !nav ||
+        nav.presentedViewController || home.presentedViewController) return NO;
+    UIViewController* top = nav.topViewController;
+    if (BHTControllerIsScopedConversation(top)) return YES;
+    if (!BHTControllerIsHome(top)) return NO;
+    BHTCheckForYouSelection(YES);
+    return BHTForYouSelected;
+}
+
+void BHTMarkForYouConversation(id controller, BOOL fromForYou) {
+    if (controller && fromForYou) {
+        objc_setAssociatedObject(controller, &kBHTForYouConversationOrigin, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 static BOOL BHTInForYouFeed(UIView* view) {
     if (!view || ![NSThread isMainThread] ||
         ![BHTSettings boolForKey:@"hide_identities_for_you"]) return NO;
     UIViewController* home = BHTForYouHome;
-    if (!home.isViewLoaded || !home.view.window ||
-        view.window != home.view.window || ![view isDescendantOfView:home.view]) return NO;
+    if (!home.isViewLoaded || !view.window) return NO;
+
+    // Detail and reply views inherit the originating For You conversation,
+    // not whichever tab happens to be selected later.
+    for (UIResponder* current = view; current; current = current.nextResponder) {
+        if (![current isKindOfClass:UIViewController.class]) continue;
+        UIViewController* controller = (UIViewController*)current;
+        NSString* name = NSStringFromClass(controller.class).lowercaseString;
+        if ([name containsString:@"profile"] || [name containsString:@"search"] ||
+            [name containsString:@"postinteraction"] || [name containsString:@"chat"] ||
+            [name containsString:@"settings"]) return NO;
+        if (BHTControllerIsScopedConversation(controller)) return YES;
+        if ([name containsString:@"conversation"] ||
+            [name containsString:@"immersive"]) return NO;
+        if (controller == home) break;
+    }
+
+    if (!home.view.window || view.window != home.view.window ||
+        ![view isDescendantOfView:home.view]) return NO;
     if (home.presentedViewController || home.navigationController.presentedViewController) return NO;
-    // Feed cells only: do not affect the home navigation bar or drawer.
-    BOOL inFeedCell = NO;
-    for (UIView* current = view; current && current != home.view; current = current.superview) {
-        if ([current isKindOfClass:UITableViewCell.class] ||
-            [current isKindOfClass:UICollectionViewCell.class]) {
-            inFeedCell = YES;
-            break;
-        }
-    }
-    if (!inFeedCell) return NO;
-
-    // Do not carry the selection into a tweet detail, profile, search, DM or
-    // other controller pushed above the home container.
     UIViewController* top = home.navigationController.topViewController;
-    if (top) {
-        BOOL active = NO;
-        for (UIViewController* current = home; current; current = current.parentViewController) {
-            if (current == top) { active = YES; break; }
+    if (top && !BHTControllerIsHome(top)) return NO;
+    // Only home content, not the header/account drawer. Native URT reply
+    // summaries can be sibling chrome rather than UITableViewCell children.
+    UIView* strip = BHTForYouTabStrip;
+    if (strip && (view == strip || [view isDescendantOfView:strip])) return NO;
+    BOOL inFeedContent = NO;
+    for (UIView* current = view; current && current != home.view; current = current.superview) {
+        NSString* name = NSStringFromClass(current.class).lowercaseString;
+        if ([name containsString:@"drawer"] || [name containsString:@"navigationbar"]) return NO;
+        if ([current isKindOfClass:UITableViewCell.class] ||
+            [current isKindOfClass:UICollectionViewCell.class] ||
+            [current isKindOfClass:UIScrollView.class] ||
+            [name containsString:@"timeline"] || [name containsString:@"status"] ||
+            [name containsString:@"replysummary"] || [name containsString:@"socialcontext"]) {
+            inFeedContent = YES;
         }
-        if (!active) return NO;
     }
-    for (UIResponder* current = view; current && current != home; current = current.nextResponder) {
-        if ([current isKindOfClass:UIViewController.class]) {
-            NSString* name = NSStringFromClass(current.class).lowercaseString;
-            if ([name containsString:@"conversation"] || [name containsString:@"profile"] ||
-                [name containsString:@"search"] || [name containsString:@"immersive"] ||
-                [name containsString:@"postinteraction"] || [name containsString:@"chat"] ||
-                [name containsString:@"settings"]) return NO;
-        }
-    }
-
+    if (!inFeedContent) return NO;
     BHTCheckForYouSelection(NO);
     return BHTForYouSelected;
 }
@@ -222,8 +284,9 @@ static char kBHTReplySummaryManaged;
 static char kBHTReplySummaryOriginalHidden;
 
 static BOOL BHTIsReplySummaryText(NSString* text) {
-    if (![text isKindOfClass:NSString.class] || text.length < 15 ||
-        text.length > 160 || ![text hasSuffix:@" replied"]) return NO;
+    if (![text isKindOfClass:NSString.class] || text.length < 15 || text.length > 160) return NO;
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (![text.lowercaseString hasSuffix:@" replied"]) return NO;
     static NSRegularExpression* pattern;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -241,7 +304,7 @@ static BOOL BHTIsReplySummaryChrome(UIView* view) {
         NSString* cls = NSStringFromClass(current.class).lowercaseString;
         // Never hide an actual tweet's body, even if it contains these words.
         if ([cls containsString:@"statusbody"] || [cls containsString:@"tweetbody"] ||
-            [cls containsString:@"postbody"] || [cls containsString:@"statuscontent"] ||
+            [cls containsString:@"postbody"] ||
             [current isKindOfClass:UITextView.class]) return NO;
 
         if ([current isKindOfClass:UIButton.class] ||
@@ -251,6 +314,10 @@ static BOOL BHTIsReplySummaryChrome(UIView* view) {
             [cls containsString:@"conversationfooter"] ||
             [cls containsString:@"showmore"] ||
             [cls containsString:@"threadsummary"] ||
+            [cls containsString:@"replycontext"] ||
+            [cls containsString:@"conversationthread"] ||
+            [cls containsString:@"conversationmodule"] ||
+            [cls containsString:@"feedbackaction"] ||
             (current.accessibilityTraits & UIAccessibilityTraitButton)) {
             chrome = YES;
         }
@@ -309,6 +376,23 @@ BOOL BHTShouldKeepReplySummaryHidden(UIView* view) {
            BHTPrivacyEnabledForView(@"hide_user_usernames", view);
 }
 
+// UIButton can render the reply bar without an independent UILabel setter.
+// Track the button itself, preserving its original title and action.
+%hook UIButton
+- (void)setTitle:(NSString*)title forState:(UIControlState)state {
+    %orig;
+    if (state == UIControlStateNormal || state == self.state) {
+        BHTUpdateReplySummaryText(self, self.currentTitle ?: title);
+    }
+}
+- (void)setAttributedTitle:(NSAttributedString*)title forState:(UIControlState)state {
+    %orig;
+    if (state == UIControlStateNormal || state == self.state) {
+        BHTUpdateReplySummaryText(self, self.currentAttributedTitle.string ?: self.currentTitle);
+    }
+}
+%end
+
 %hook UILabel
 - (void)setText:(NSString*)text {
     %orig;
@@ -366,6 +450,23 @@ void BHTApplyPrivacyToView(UIView* view) {
     }
     if (hideAvatars || hideNames || hideUsernames || scopedEnabled) {
         privacyWasEnabled = YES;
+    }
+
+    // A Swift/native reply button can set its label before attachment. Read
+    // the existing title/accessibility label on the attachment/layout path.
+    // Do not inspect arbitrary tweet labels or accessibility text.
+    if ([view isKindOfClass:UIButton.class]) {
+        UIButton* button = (UIButton*)view;
+        NSString* title = button.currentAttributedTitle.string ?: button.currentTitle;
+        if (BHTIsReplySummaryText(title)) BHTUpdateReplySummaryText(view, title);
+        else if (BHTIsReplySummaryText(button.accessibilityLabel))
+            BHTUpdateReplySummaryText(view, button.accessibilityLabel);
+    } else if ((view.accessibilityTraits & UIAccessibilityTraitButton) &&
+               BHTIsReplySummaryText(view.accessibilityLabel)) {
+        BHTUpdateReplySummaryText(view, view.accessibilityLabel);
+    } else if ([view isKindOfClass:UILabel.class] &&
+               BHTIsReplySummaryText(((UILabel*)view).text)) {
+        BHTUpdateReplySummaryText(view, ((UILabel*)view).text);
     }
 
     BOOL avatar = BHTIsUserAvatarView(view);
