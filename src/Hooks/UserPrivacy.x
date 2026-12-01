@@ -40,6 +40,111 @@ static void BHTSetPrivacyHidden(UIView* view, BOOL hide) {
     }
 }
 
+// Reply-summary chrome is a separate surface from the author row. Keep the
+// original text/model and navigation action intact, hiding only its renderer.
+static char kBHTReplySummaryCandidate;
+static char kBHTReplySummaryManaged;
+static char kBHTReplySummaryOriginalHidden;
+
+static BOOL BHTIsReplySummaryText(NSString* text) {
+    if (![text isKindOfClass:NSString.class] || text.length < 15 ||
+        text.length > 160 || ![text hasSuffix:@" replied"]) return NO;
+    static NSRegularExpression* pattern;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pattern = [NSRegularExpression
+            regularExpressionWithPattern:@"^@?[A-Za-z0-9_]{1,15} and [0-9][0-9,.\\u00a0\\u202f ]* others? replied$"
+                                 options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    return [pattern numberOfMatchesInString:text options:0
+                                      range:NSMakeRange(0, text.length)] != 0;
+}
+
+static BOOL BHTIsReplySummaryChrome(UIView* view) {
+    BOOL chrome = NO;
+    for (UIView* current = view; current; current = current.superview) {
+        NSString* cls = NSStringFromClass(current.class).lowercaseString;
+        // Never hide an actual tweet's body, even if it contains these words.
+        if ([cls containsString:@"statusbody"] || [cls containsString:@"tweetbody"] ||
+            [cls containsString:@"postbody"] || [cls containsString:@"statuscontent"] ||
+            [current isKindOfClass:UITextView.class]) return NO;
+
+        if ([current isKindOfClass:UIButton.class] ||
+            [cls containsString:@"socialcontext"] ||
+            [cls containsString:@"replysummary"] ||
+            [cls containsString:@"repliescontext"] ||
+            [cls containsString:@"conversationfooter"] ||
+            [cls containsString:@"showmore"] ||
+            [cls containsString:@"threadsummary"] ||
+            (current.accessibilityTraits & UIAccessibilityTraitButton)) {
+            chrome = YES;
+        }
+        // Do not classify via a distant container (e.g. the feed or window).
+        if ([current isKindOfClass:UITableViewCell.class] ||
+            [current isKindOfClass:UICollectionViewCell.class] ||
+            [current isKindOfClass:UIWindow.class]) break;
+    }
+    return chrome;
+}
+
+static void BHTApplyReplySummaryPrivacy(UIView* view, BOOL hideUsernames) {
+    BOOL candidate = objc_getAssociatedObject(view, &kBHTReplySummaryCandidate) != nil;
+    NSNumber* original = objc_getAssociatedObject(view, &kBHTReplySummaryOriginalHidden);
+    if (!candidate && !original) return;
+
+    BOOL shouldHide = candidate && hideUsernames && BHTIsReplySummaryChrome(view);
+    if (shouldHide) {
+        if (!original) {
+            objc_setAssociatedObject(view, &kBHTReplySummaryOriginalHidden,
+                                     @(view.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        objc_setAssociatedObject(view, &kBHTReplySummaryManaged, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!view.hidden) view.hidden = YES;
+    } else if (original) {
+        objc_setAssociatedObject(view, &kBHTReplySummaryManaged, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &kBHTReplySummaryOriginalHidden, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (view.hidden != original.boolValue) view.hidden = original.boolValue;
+    }
+}
+
+// Text assignments run when a reused row changes content. Record the match
+// even when privacy is off so the existing live-settings refresh can hide it.
+void BHTUpdateReplySummaryText(UIView* view, NSString* text) {
+    if (!view) return;
+    BOOL candidate = BHTIsReplySummaryText(text);
+    if (candidate) {
+        objc_setAssociatedObject(view, &kBHTReplySummaryCandidate, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (objc_getAssociatedObject(view, &kBHTReplySummaryCandidate)) {
+        objc_setAssociatedObject(view, &kBHTReplySummaryCandidate, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        return;
+    }
+    BHTApplyReplySummaryPrivacy(view, [BHTSettings boolForKey:@"hide_user_usernames"]);
+}
+
+BOOL BHTShouldKeepReplySummaryHidden(UIView* view) {
+    // The setter guard only applies to a renderer already classified and
+    // hidden by this feature, not every label or button in the app.
+    return objc_getAssociatedObject(view, &kBHTReplySummaryManaged) != nil &&
+           [BHTSettings boolForKey:@"hide_user_usernames"];
+}
+
+%hook UILabel
+- (void)setText:(NSString*)text {
+    %orig;
+    BHTUpdateReplySummaryText(self, self.text);
+}
+- (void)setAttributedText:(NSAttributedString*)text {
+    %orig;
+    BHTUpdateReplySummaryText(self, self.attributedText.string ?: self.text);
+}
+%end
+
 static BOOL BHTIsUserAvatarView(UIView* view) {
     NSString* name = NSStringFromClass([view class]);
     // Both UIKit and Swift avatar renderers are used. Match avatar-specific
@@ -77,6 +182,8 @@ void BHTApplyPrivacyToView(UIView* view) {
     if (hideAvatars || hideNames || hideUsernames) {
         privacyWasEnabled = YES;
     }
+
+    BHTApplyReplySummaryPrivacy(view, hideUsernames);
 
     if (BHTIsUserAvatarView(view)) {
         BHTSetPrivacyHidden(view, hideAvatars);
