@@ -7,6 +7,7 @@
 #import "HookHelpers.h"
 
 extern void BHTRegisterForYouHome(UIViewController* home, UIView* accessory);
+extern void BHTForYouHomeDidAppear(UIViewController* home);
 
 // MARK: - Hide custom timelines
 
@@ -92,7 +93,7 @@ static void SyncHomeAddTabButton(id container, BOOL hidden) {
     %orig;
     SyncHomeAddTabButton(self, [BHTSettings boolForKey:@"hide_custom_timelines"]);
     attachNeoFreeBirdSettingsGesture((UIViewController*)self);
-    BHTRegisterForYouHome((UIViewController*)self, nil);
+    BHTForYouHomeDidAppear((UIViewController*)self);
 }
 
 - (void)viewDidLayoutSubviews {

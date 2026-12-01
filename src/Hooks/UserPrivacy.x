@@ -97,6 +97,18 @@ static void BHTScanHomeTabs(id element, BOOL inheritedSelected, NSUInteger depth
     }
 }
 
+static void BHTQueueForYouRefresh(void) {
+    if (BHTForYouRefreshQueued) return;
+    BHTForYouRefreshQueued = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BHTForYouRefreshQueued = NO;
+        UIViewController* home = BHTForYouHome;
+        if (home.isViewLoaded && home.view.window) {
+            BHTVisitPrivacySubviews(home.view);
+        }
+    });
+}
+
 static void BHTCheckForYouSelection(BOOL force) {
     if (![NSThread isMainThread] || ![BHTSettings boolForKey:@"hide_identities_for_you"]) return;
     CFTimeInterval now = CACurrentMediaTime();
@@ -109,15 +121,7 @@ static void BHTCheckForYouSelection(BOOL force) {
     if (selected == BHTForYouSelected) return;
     BHTForYouSelected = selected;
     // Coalesce refreshes and never recursively relayout inside a view hook.
-    if (BHTForYouRefreshQueued) return;
-    BHTForYouRefreshQueued = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        BHTForYouRefreshQueued = NO;
-        UIViewController* home = BHTForYouHome;
-        if (home.isViewLoaded && home.view.window) {
-            BHTVisitPrivacySubviews(home.view);
-        }
-    });
+    BHTQueueForYouRefresh();
 }
 
 void BHTRegisterForYouHome(UIViewController* home, UIView* accessory) {
@@ -135,6 +139,15 @@ void BHTRegisterForYouHome(UIViewController* home, UIView* accessory) {
     BHTCheckForYouSelection(NO);
 }
 
+void BHTForYouHomeDidAppear(UIViewController* home) {
+    BHTRegisterForYouHome(home, nil);
+    if ([BHTSettings boolForKey:@"hide_identities_for_you"]) {
+        BHTCheckForYouSelection(YES);
+        // The settings screen may have been on top when the switch changed.
+        BHTQueueForYouRefresh();
+    }
+}
+
 static BOOL BHTInForYouFeed(UIView* view) {
     if (!view || ![NSThread isMainThread] ||
         ![BHTSettings boolForKey:@"hide_identities_for_you"]) return NO;
@@ -142,6 +155,16 @@ static BOOL BHTInForYouFeed(UIView* view) {
     if (!home.isViewLoaded || !home.view.window ||
         view.window != home.view.window || ![view isDescendantOfView:home.view]) return NO;
     if (home.presentedViewController || home.navigationController.presentedViewController) return NO;
+    // Feed cells only: do not affect the home navigation bar or drawer.
+    BOOL inFeedCell = NO;
+    for (UIView* current = view; current && current != home.view; current = current.superview) {
+        if ([current isKindOfClass:UITableViewCell.class] ||
+            [current isKindOfClass:UICollectionViewCell.class]) {
+            inFeedCell = YES;
+            break;
+        }
+    }
+    if (!inFeedCell) return NO;
 
     // Do not carry the selection into a tweet detail, profile, search, DM or
     // other controller pushed above the home container.
@@ -316,8 +339,15 @@ BOOL BHTShouldKeepAvatarHidden(UIView* view) {
     // This check runs only on attempted unhide calls, not every layout pass.
     if (![BHTSettings boolForKey:@"hide_user_avatars"] &&
         ![BHTSettings boolForKey:@"hide_identities_for_you"]) return NO;
-    return BHTIsUserAvatarView(view) &&
-           BHTPrivacyEnabledForView(@"hide_user_avatars", view);
+    if (!BHTIsUserAvatarView(view)) return NO;
+    BOOL globalHide = [BHTSettings boolForKey:@"hide_user_avatars"];
+    if (globalHide) return YES;
+    if (!BHTInForYouFeed(view)) return NO;
+    // Native setHidden:NO was intercepted before a layout hook could save
+    // visibility. Remember the actual native intent for a subsequent tab switch.
+    objc_setAssociatedObject(view, &kBHTPrivacyOriginalHidden, @NO,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
 }
 
 void BHTApplyPrivacyToView(UIView* view) {
